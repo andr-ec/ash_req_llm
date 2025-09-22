@@ -61,6 +61,12 @@ defmodule AshReqllm.Accounts.User do
       prepare AshAuthentication.Preparations.FilterBySubject
     end
 
+    read :get_me do
+      description "Get the current authenticated user"
+      get? true
+      filter expr(id == ^actor(:id))
+    end
+
     update :change_password do
       # Use this action to allow users to change their password by providing
       # their current password and a new password.
@@ -231,6 +237,10 @@ defmodule AshReqllm.Accounts.User do
   policies do
     bypass AshAuthentication.Checks.AshAuthenticationInteraction do
       authorize_if always()
+    end
+    
+    policy action(:get_me) do
+      authorize_if actor_present()
     end
   end
 

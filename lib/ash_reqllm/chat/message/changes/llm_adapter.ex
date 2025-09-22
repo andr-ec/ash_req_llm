@@ -9,16 +9,45 @@ defmodule AshReqllm.Chat.Message.Changes.LLMAdapter do
   """
   def convert_langchain_tools_to_reqllm(tools) when is_list(tools) do
     Enum.map(tools, fn %LangChain.Function{} = tool ->
+      # LangChain functions are 2-arity (args, context)
+      # ReqLLM expects 1-arity (args) or MFA format
+      # Wrap the 2-arity function to make it 1-arity
+      callback = wrap_langchain_callback(tool.function)
+      
       ReqLLM.Tool.new!(
         name: tool.name,
         description: tool.description,
         parameter_schema: convert_json_schema_to_nimble_options(tool.parameters_schema),
-        callback: tool.function
+        callback: callback
       )
     end)
   end
 
   def convert_langchain_tools_to_reqllm(_), do: []
+
+  # Wrap a LangChain 2-arity callback to work with ReqLLM's 1-arity expectation
+  defp wrap_langchain_callback(callback) when is_function(callback, 2) do
+    # Create a 1-arity wrapper that calls the 2-arity function with empty context
+    fn args ->
+      # LangChain expects (args, context), we provide empty context
+      callback.(args, %{})
+    end
+  end
+
+  defp wrap_langchain_callback(callback) when is_function(callback, 1) do
+    # Already 1-arity, use as-is
+    callback
+  end
+
+  defp wrap_langchain_callback({module, function}) do
+    # MFA format, keep as-is
+    {module, function}
+  end
+
+  defp wrap_langchain_callback({module, function, args}) do
+    # MFA with args, keep as-is
+    {module, function, args}
+  end
 
   @doc """
   Builds a ReqLLM context from a system prompt and message history.
@@ -57,7 +86,16 @@ defmodule AshReqllm.Chat.Message.Changes.LLMAdapter do
   def format_tool_calls(nil), do: nil
   def format_tool_calls(tool_calls) when is_list(tool_calls) do
     Enum.map(tool_calls, fn call ->
-      Map.take(call, [:status, :type, :call_id, :name, :arguments, :index])
+      # Handle both :id and :call_id keys, preferring :call_id for consistency
+      call_id = Map.get(call, :call_id) || Map.get(call, :id)
+      
+      formatted = Map.take(call, [:status, :type, :name, :arguments, :index])
+      
+      if call_id do
+        Map.put(formatted, :call_id, call_id)
+      else
+        formatted
+      end
     end)
   end
 
