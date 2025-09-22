@@ -197,6 +197,10 @@
       "last_modified": "2025-09-21T09:21:16Z",
       "resolved": "github:NixOS/nixpkgs/a1f79a1770d05af18111fbbe2a3ab2c42c0f6cd0?lastModified=1758446476&narHash=sha256-5rdAi7CTvM%2FkSs6fHe1bREIva5W3TbImsto%2BdxG4mBo%3D"
     },
+    "github:elixir-lang/expert": {
+      "last_modified": "2025-09-22T11:54:14Z",
+      "resolved": "github:elixir-lang/expert/d9099800cb4168be1b4239e661b20f59c7db0bc6?lastModified=1758542054&narHash=sha256-Qo7FxFOGq2XULVlkJA%2F9UXfRWEL0NKaQebFNAr%2FSs%2BQ%3D"
+    },
     "glibcLocales@latest": {
       "last_modified": "2025-07-28T17:09:23Z",
       "resolved": "github:NixOS/nixpkgs/648f70160c03151bc2121d179291337ad6bc564b#glibcLocales",

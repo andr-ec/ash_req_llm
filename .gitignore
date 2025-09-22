@@ -4,3 +4,4 @@ deps
 .nix-mix
 _build
 .env
+.expert

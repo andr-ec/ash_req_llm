@@ -1,25 +1,26 @@
 {
-    "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.16.0/.schema/devbox.schema.json",
-    "packages": [
-        "beam28Packages.elixir@latest",
-        "beam28Packages.erlang@latest",
-        "beam28Packages.hex@latest",
-        "beam28Packages.elixir-ls@latest",
-        "postgresql@latest",
-        "inotify-tools@latest",
-        "nodejs@latest"
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.16.0/.schema/devbox.schema.json",
+  "packages": [
+    "beam28Packages.elixir@latest",
+    "beam28Packages.erlang@latest",
+    "beam28Packages.hex@latest",
+    "beam28Packages.elixir-ls@latest",
+    "postgresql@latest",
+    "inotify-tools@latest",
+    "nodejs@latest",
+    "github:elixir-lang/expert"
+  ],
+  "shell": {
+    "init_hook": [
+      "mkdir -p .nix-mix",
+      "mkdir -p .nix-hex",
+      "export MIX_HOME=$PWD/.nix-mix",
+      "export HEX_HOME=$PWD/.nix-hex",
+      "export ERL_AFLAGS='-kernel shell_history enabled'",
+      "source .env"
     ],
-    "shell": {
-        "init_hook": [
-            "mkdir -p .nix-mix",
-            "mkdir -p .nix-hex",
-            "export MIX_HOME=$PWD/.nix-mix",
-            "export HEX_HOME=$PWD/.nix-hex",
-            "export ERL_AFLAGS='-kernel shell_history enabled'",
-            "source .env"
-        ],
-        "scripts": {
-            "test": ["echo \"Error: no test specified\" && exit 1"]
-        }
+    "scripts": {
+      "test": ["echo \"Error: no test specified\" && exit 1"]
     }
+  }
 }

@@ -1,9 +1,8 @@
 defmodule AshReqllm.Chat.Message.Changes.Respond do
   use Ash.Resource.Change
   require Ash.Query
-
-  alias LangChain.Chains.LLMChain
-  alias LangChain.ChatModels.ChatOpenAI
+  
+  alias AshReqllm.Chat.Message.Changes.LLMAdapter
 
   @impl true
   def change(changeset, _opts, context) do
@@ -19,29 +18,41 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
         |> Ash.read!()
         |> Enum.concat([%{source: :user, text: message.text}])
 
-      system_prompt =
-        LangChain.Message.new_system!("""
-        You are a helpful chat bot.
-        Your job is to use the tools at your disposal to assist the user.
-        """)
+      system_prompt = """
+      You are a helpful chat bot.
+      Your job is to use the tools at your disposal to assist the user.
+      """
 
-      message_chain = message_chain(messages)
-
+      req_context = LLMAdapter.build_reqllm_context(system_prompt, messages)
       new_message_id = Ash.UUID.generate()
 
-      %{
-        llm: ChatOpenAI.new!(%{model: "gpt-4o", stream: true}),
-        custom_context: Map.new(Ash.Context.to_opts(context))
-      }
-      |> LLMChain.new!()
-      |> LLMChain.add_message(system_prompt)
-      |> LLMChain.add_messages(message_chain)
-      # add the names of tools you want available in your conversation here.
-      # i.e tools: [:lookup_weather]
-      |> AshAi.setup_ash_ai(otp_app: :ash_reqllm, tools: [], actor: context.actor)
-      |> LLMChain.add_callback(%{
-        on_llm_new_delta: fn _model, data ->
-          if data.content && data.content != "" do
+      # Get tools from AshAi - using the public functions API
+      # Pass empty list for tools to get all available tools
+      ash_ai_opts = [
+        otp_app: :ash_reqllm,
+        tools: [],
+        actor: context.actor,
+        tenant: Map.get(context, :tenant),
+        context: Map.new(Ash.Context.to_opts(context))
+      ]
+      
+      # Get LangChain functions from AshAi and convert to ReqLLM tools
+      langchain_tools = AshAi.functions(ash_ai_opts)
+      reqllm_tools = LLMAdapter.convert_langchain_tools_to_reqllm(langchain_tools)
+
+      # Stream the response and handle deltas
+      {:ok, response} = ReqLLM.stream_text(
+        "openai:gpt-4o",
+        req_context,
+        tools: reqllm_tools
+      )
+
+      # Process the stream
+      response.stream
+      |> Stream.each(fn chunk ->
+        case chunk.type do
+          :content when chunk.text not in [nil, ""] ->
+            # Handle text delta
             AshReqllm.Chat.Message
             |> Ash.Changeset.for_create(
               :upsert_response,
@@ -49,102 +60,56 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
                 id: new_message_id,
                 response_to_id: message.id,
                 conversation_id: message.conversation_id,
-                text: data.content
+                text: chunk.text
               },
               actor: %AshAi{}
             )
             |> Ash.create!()
-          end
-        end,
-        on_message_processed: fn _chain, data ->
-          if (data.tool_calls && Enum.any?(data.tool_calls)) ||
-               (data.tool_results && Enum.any?(data.tool_results)) ||
-               data.content not in [nil, ""] do
-            AshReqllm.Chat.Message
-            |> Ash.Changeset.for_create(
-              :upsert_response,
-              %{
-                id: new_message_id,
-                response_to_id: message.id,
-                conversation_id: message.conversation_id,
-                complete: true,
-                tool_calls:
-                  data.tool_calls &&
-                    Enum.map(
-                      data.tool_calls,
-                      &Map.take(&1, [:status, :type, :call_id, :name, :arguments, :index])
-                    ),
-                tool_results:
-                  data.tool_results &&
-                    Enum.map(
-                      data.tool_results,
-                      &Map.take(&1, [
-                        :type,
-                        :tool_call_id,
-                        :name,
-                        :content,
-                        :display_text,
-                        :is_error,
-                        :options
-                      ])
-                    ),
-                text: data.content || ""
-              },
-              actor: %AshAi{}
-            )
-            |> Ash.create!()
-          end
+
+          :tool_call ->
+            # Tool calls will be handled at the end
+            :ok
+
+          _ ->
+            :ok
         end
-      })
-      |> LLMChain.run(mode: :while_needs_response)
+      end)
+      |> Stream.run()
+
+      # Get the assistant's response message from the response
+      # The response.message contains the actual assistant response
+      assistant_message = response.message
+      
+      # Create the final complete message
+      if assistant_message do
+        # Extract text from ContentPart list
+        text_content = 
+          assistant_message.content
+          |> Enum.filter(&(&1.type == :text))
+          |> Enum.map_join("", & &1.text)
+        
+        # Extract other fields from the ReqLLM.Message struct
+        tool_calls = Map.get(assistant_message, :tool_calls)
+        tool_results = Map.get(assistant_message, :tool_results)
+        
+        AshReqllm.Chat.Message
+        |> Ash.Changeset.for_create(
+          :upsert_response,
+          %{
+            id: new_message_id,
+            response_to_id: message.id,
+            conversation_id: message.conversation_id,
+            complete: true,
+            tool_calls: LLMAdapter.format_tool_calls(tool_calls),
+            tool_results: LLMAdapter.format_tool_results(tool_results),
+            text: text_content
+          },
+          actor: %AshAi{}
+        )
+        |> Ash.create!()
+      end
 
       changeset
-    end)
-  end
-
-  defp message_chain(messages) do
-    Enum.flat_map(messages, fn
-      %{source: :agent} = message ->
-        langchain_message =
-          LangChain.Message.new_assistant!(%{
-            content: message.text,
-            tool_calls:
-              message.tool_calls &&
-                Enum.map(
-                  message.tool_calls,
-                  &LangChain.Message.ToolCall.new!(
-                    Map.take(&1, ["status", "type", "call_id", "name", "arguments", "index"])
-                  )
-                )
-          })
-
-        if message.tool_results && !Enum.empty?(message.tool_results) do
-          [
-            langchain_message,
-            LangChain.Message.new_tool_result!(%{
-              tool_results:
-                Enum.map(
-                  message.tool_results,
-                  &LangChain.Message.ToolResult.new!(
-                    Map.take(&1, [
-                      "type",
-                      "tool_call_id",
-                      "name",
-                      "content",
-                      "display_text",
-                      "is_error",
-                      "options"
-                    ])
-                  )
-                )
-            })
-          ]
-        else
-          [langchain_message]
-        end
-
-      %{source: :user, text: text} ->
-        [LangChain.Message.new_user!(text)]
     end)
   end
 end
