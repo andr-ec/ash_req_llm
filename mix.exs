@@ -83,7 +83,7 @@ defmodule AshReqllm.MixProject do
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
-      {:req_llm, "~> 1.0.0-rc.3"}
+      {:req_llm, path: "../req_llm", override: true}
     ]
   end
 

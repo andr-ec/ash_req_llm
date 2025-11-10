@@ -14,12 +14,22 @@ defmodule AshReqllm.Chat.Message.Changes.LLMAdapter do
       # Wrap the 2-arity function to make it 1-arity
       callback = wrap_langchain_callback(tool.function)
       
-      ReqLLM.Tool.new!(
+      # LangChain provides JSON Schema, but ReqLLM.Tool expects NimbleOptions format
+      # Convert the JSON Schema to a simplified NimbleOptions schema
+      parameter_schema = convert_json_schema_to_nimble_options(tool.parameters_schema)
+      
+      IO.inspect(tool.parameters_schema, label: "Original JSON Schema from LangChain")
+      IO.inspect(parameter_schema, label: "Converted to NimbleOptions format")
+      
+      reqllm_tool = ReqLLM.Tool.new!(
         name: tool.name,
         description: tool.description,
-        parameter_schema: convert_json_schema_to_nimble_options(tool.parameters_schema),
+        parameter_schema: parameter_schema,
         callback: callback
       )
+      
+      IO.inspect(reqllm_tool, label: "Created ReqLLM tool")
+      reqllm_tool
     end)
   end
 

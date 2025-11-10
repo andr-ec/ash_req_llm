@@ -1,8 +1,8 @@
 defmodule AshReqllm.Chat.Message.Changes.Respond do
   use Ash.Resource.Change
   require Ash.Query
-  
-  alias AshReqllm.Chat.Message.Changes.LLMAdapter
+
+  alias AshReqllm.Chat.Message.Changes.{LLMAdapter, ToolExecutor}
 
   @impl true
   def change(changeset, _opts, context) do
@@ -19,11 +19,11 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
         |> Enum.concat([%{source: :user, text: message.text}])
 
       system_prompt = """
-      You are a helpful chat bot.
-      Your job is to use the tools at your disposal to assist the user.
+      You are a helpful chat bot with access to tools.
       """
 
       req_context = LLMAdapter.build_reqllm_context(system_prompt, messages)
+      IO.inspect(req_context, label: "Initial context being sent")
       new_message_id = Ash.UUID.generate()
 
       # Get tools from AshAi - using the public functions API
@@ -34,31 +34,39 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
         tenant: Map.get(context, :tenant),
         context: Map.new(Ash.Context.to_opts(context))
       ]
-      
+
       # Get LangChain functions from AshAi and convert to ReqLLM tools
       langchain_tools = AshAi.functions(ash_ai_opts)
       IO.inspect(langchain_tools, label: "Available tools")
       reqllm_tools = LLMAdapter.convert_langchain_tools_to_reqllm(langchain_tools)
+      IO.inspect(reqllm_tools, label: "ReqLLM tools")
 
       # Stream the response and handle deltas
+      IO.inspect(reqllm_tools |> Enum.map(& &1.name), label: "Tool names available")
+      model_string = "anthropic:claude-sonnet-4-20250514"
       {:ok, response} = ReqLLM.stream_text(
-        "openai:gpt-4o",
+        model_string,
         req_context,
         tools: reqllm_tools
       )
 
+      IO.inspect(response, label: "Response object", limit: :infinity)
+      IO.inspect(response.stream, label: "Response stream", limit: :infinity)
+
       # Accumulate all streaming data
-      accumulated_data = 
+      IO.puts("DEBUG: About to enumerate initial response stream")
+      accumulated_data =
         response.stream
         |> Enum.reduce(
           %{text: "", tool_calls: %{}, last_upserted_text: "", complete: false},
           fn chunk, acc ->
+            IO.inspect(chunk, label: "Stream chunk", limit: :infinity)
             case chunk.type do
               :content when chunk.text not in [nil, ""] ->
                 # Accumulate text
                 new_text = acc.text <> chunk.text
-                
-                # Update the message with incremental text
+
+                # Update the message with incremental text (send only the NEW chunk)
                 if new_text != acc.last_upserted_text do
                   AshReqllm.Chat.Message
                   |> Ash.Changeset.for_create(
@@ -67,24 +75,24 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
                       id: new_message_id,
                       response_to_id: message.id,
                       conversation_id: message.conversation_id,
-                      text: new_text
+                      text: chunk.text  # Send only the new chunk, not accumulated text
                     },
                     actor: %AshAi{}
                   )
                   |> Ash.create!()
                 end
-                
+
                 %{acc | text: new_text, last_upserted_text: new_text}
 
               :tool_call ->
                 # Log and accumulate tool calls
                 IO.inspect(chunk, label: "Tool call chunk")
-                
+
                 # Tool calls may come in fragments, accumulate by ID or name
                 tool_id = Map.get(chunk.metadata, :id) || chunk.name
-                
-                updated_tool_calls = 
-                  Map.update(acc.tool_calls, tool_id, 
+
+                updated_tool_calls =
+                  Map.update(acc.tool_calls, tool_id,
                     %{
                       name: chunk.name,
                       arguments: chunk.arguments || %{},
@@ -92,12 +100,12 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
                     },
                     fn existing ->
                       # Merge arguments if this is a continuation
-                      %{existing | 
+                      %{existing |
                         arguments: Map.merge(existing.arguments || %{}, chunk.arguments || %{})
                       }
                     end
                   )
-                
+
                 %{acc | tool_calls: updated_tool_calls}
 
               :meta ->
@@ -119,35 +127,35 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
 
       IO.inspect(accumulated_data, label: "Accumulated data from stream")
 
-      # Convert accumulated tool calls to list format
-      tool_calls_list = 
-        if map_size(accumulated_data.tool_calls) > 0 do
-          accumulated_data.tool_calls
-          |> Map.values()
-          |> Enum.map(fn tool_call ->
-            %{
-              name: tool_call.name,
-              arguments: tool_call.arguments,
-              call_id: tool_call.id,  # Use call_id for consistency with database schema
-              type: "function",
-              status: "complete"
-            }
-          end)
-        else
-          nil
-        end
+      # Execute tool loop if tools were called
+      {final_text, all_tool_calls, all_tool_results} =
+        ToolExecutor.execute_tool_loop(
+          accumulated_data,
+          req_context,
+          langchain_tools,
+          reqllm_tools,
+          ash_ai_opts,
+          message,
+          new_message_id,
+          model_string
+        )
 
-      if tool_calls_list do
-        IO.inspect(tool_calls_list, label: "Tool calls to save")
-      end
+      IO.inspect(final_text, label: "Final text to save")
+      IO.inspect(all_tool_calls, label: "All tool calls")
+      IO.inspect(all_tool_results, label: "All tool results")
 
-      # Create the final complete message
-      formatted_tool_calls = LLMAdapter.format_tool_calls(tool_calls_list)
-      
+      # Format for database storage
+      formatted_tool_calls = LLMAdapter.format_tool_calls(all_tool_calls)
+      formatted_tool_results = LLMAdapter.format_tool_results(all_tool_results)
+
       if formatted_tool_calls do
         IO.inspect(formatted_tool_calls, label: "Formatted tool calls")
       end
-      
+
+      if formatted_tool_results do
+        IO.inspect(formatted_tool_results, label: "Formatted tool results")
+      end
+
       AshReqllm.Chat.Message
       |> Ash.Changeset.for_create(
         :upsert_response,
@@ -157,8 +165,8 @@ defmodule AshReqllm.Chat.Message.Changes.Respond do
           conversation_id: message.conversation_id,
           complete: true,
           tool_calls: formatted_tool_calls,
-          tool_results: nil,  # Tool results come from execution, not from the LLM
-          text: accumulated_data.text
+          tool_results: formatted_tool_results,
+          text: final_text
         },
         actor: %AshAi{}
       )
